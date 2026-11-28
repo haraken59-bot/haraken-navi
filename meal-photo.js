@@ -1,4 +1,5 @@
 import {prepare,createRow,thumbnail} from './importer/photos.js?v=20261030-gps-common-navi';
+import {projectMetadata,assertMetadataSize} from './save-payload.js?v=20261128-save-payload';
 export const PHOTO_BUCKET='navi-meal-originals';
 export const MAX_PHOTO_BYTES=20*1024*1024;
 export const MAX_MEAL_BYTES=50*1024*1024;
@@ -26,19 +27,29 @@ export async function saveMealWithPhotos(client,meal,photos,expectedOwner=null){
  if(client.duplicatePhotoMeals&&(await client.duplicatePhotoMeals(meal,owner)).length)throw Object.assign(Error('同じ写真の保存済み履歴があります。履歴を確認してください。'),{saveRejected:true});
  const attached=photos.map(p=>({image_id:p.id,path:originalPath(owner,meal.id,p),...p.original_info,sha256:p.fingerprint}));
  const saved={...meal,navi_metadata:{...meal.navi_metadata,original_photos:attached}};
+ // Project to the persistence shape and gate the size before any upload:
+ // the journal keeps the original meal, only the wire payload is slimmed.
+ const wire={...saved,navi_metadata:projectMetadata(saved.navi_metadata)};
+ assertMetadataSize(wire.navi_metadata);
  // Deterministic paths make retry safe; never overwrite a different object.
  // Never delete originals on upload failure: an earlier ambiguous save may
  // already have committed this meal and reference these deterministic paths.
  try{for(let i=0;i<photos.length;i++)await client.uploadOriginal(attached[i].path,photos[i].file,photos[i].fingerprint);}
  catch(e){e.message+=' アップロード済みの原画は保護しています。入力を変えず再試行してください。';throw e;}
  if((await client.fresh()).user?.id!==owner)throw Error('アカウントが変わりました。保存を停止しました。');
- try{await client.mealRpc('save_navi_meal',{meal:saved},owner);}
+ assertMetadataSize(wire.navi_metadata);
+ try{
+ const rpcResult=await client.mealRpc('save_navi_meal',{meal:wire},owner);
+ const rid=typeof rpcResult==='string'?rpcResult:null;
+ if(!rid||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rid)||rid!==meal.id)throw Object.assign(Error('保存応答の記録IDを確認できません。結果を確認してください。'),{saveUnverified:true});
+ }
  catch(e){
+  if(e.saveUnverified)throw e;
   if(e.saveRejected){e.message+=' 原画は安全のため保持しています。履歴を確認してください。';throw e;}
   // Timeout may mean the DB committed. Do not delete a possibly attached original.
   e.message+=' 原画は再試行用に保持しています。入力を変えずに再試行してください。';throw e;
  }
- return saved;
+ return wire;
 }
 export async function downloadMealPhoto(client,meal,image){
  const s=await client.fresh(),original=meal.navi_metadata?.original_photos?.find(p=>p.image_id===image.id);

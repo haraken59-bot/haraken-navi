@@ -15,5 +15,6 @@ export function createMealSaveJournal(factory=globalThis.indexedDB){
   read:owner=>operation(owner,'readonly',(_s,old)=>old),
   begin:(owner,meal,photos)=>operation(owner,'readwrite',(s,old)=>{if(old)return old;if(!UUID.test(meal?.id||'')||!Array.isArray(photos))throw unavailable();const value={owner,meal,photos};s.add(value);return value;}),
   clear:(owner,id)=>operation(owner,'readwrite',(s,old)=>{if(old&&old.meal.id!==id)throw unavailable();if(old)s.delete(owner);}),
+  recordError:(owner,id,info)=>operation(owner,'readwrite',(s,old)=>{if(!old||old.meal.id!==id)return false;s.put({...old,last_error:info});return true;}),
  };
 }
