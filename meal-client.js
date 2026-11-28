@@ -1,10 +1,14 @@
 import {searchPhotoOsm,mergePhotoStores} from './photo-osm-search.js?v=20261027-five-core';
 import {ReadOnlyClient} from './api.js';
 import {validPoint,distanceKm} from './places.js';
-import {PHOTO_BUCKET} from './meal-photo.js?v=20261027-photo-fingerprint';
+import {PHOTO_BUCKET} from './meal-photo.js?v=20261128-save-payload';
 import {filterNearbyPhotoStores,rankPhotoStores} from './photo-store-candidates.js?v=20261022-photo500m';
 import {registrationMatch} from './store-link-ui.js?v=20261027-five-core';
 export const canRestoreMealLearning=row=>row?.navi_metadata?.is_test===true&&row?.navi_metadata?.exclude_from_learning===true;
+// The exact column set savedMealRecord reads back, exported so the
+// isolated read-only verification tool reads the same shape.
+export const SAVED_MEAL_SELECT='id,user_id,eaten_at,meal_period,category,genre,staple_food,volume_visual,vegetable_level,drink_status,drink_type,review_status,ai_confidence,navi_metadata,meal_details(meal_id,user_id,store_id,unlinked_store_name,dish_name,amount_jpy,satisfaction,comment,source_type,source_reference,confirmed_values,field_provenance,area),meal_images(id,meal_id,user_id,fingerprint,file_name,taken_at,date_source,thumbnail),meal_ingredients(meal_id,user_id,value),meal_cooking_methods(meal_id,user_id,value),meal_tags(meal_id,user_id,value),meal_analysis(image_id,meal_id,user_id,result)';
+
 export class MealClient extends ReadOnlyClient{
  async mealDeleteRequest(action,row){
   const s=await this.fresh();
@@ -39,7 +43,7 @@ export class MealClient extends ReadOnlyClient{
   const s=await this.fresh();
   if(expectedOwner&&s.user?.id!==expectedOwner)throw Error('ログイン状態が変わりました。');
   const r=await this.request(this.config.url+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:this.config.publishableKey,Authorization:'Bearer '+s.access_token,'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(25000)});
-  if(!r.ok){const e=await r.json().catch(()=>({}));if(e.code==='PGRST202'||e.code==='42703')throw Error('食事統合用のDB更新が未適用です。入力を残して停止しました。');if(e.code==='23505'||e.message?.includes('NAVI_DUPLICATE'))throw Object.assign(Error('同じ写真または同じ時間帯・店舗の記録があります。保存済み履歴を確認してください。'),{saveRejected:true});throw Error('保存を確認できませんでした。入力を変えずに再試行してください（HTTP '+r.status+'）。');}
+  if(!r.ok){const e=await r.json().catch(()=>({}));const code=e.code||'',pgMessage=String(e.message||'');const clientError=r.status>=400&&r.status<500;if(!clientError)throw Object.assign(Error('保存を確認できませんでした。入力を変えずに再試行してください（HTTP '+r.status+'）。'),{httpStatus:r.status});if(code==='PGRST202'||code==='42703')throw Object.assign(Error('食事統合用のDB更新が未適用です。入力を残して停止しました。'),{saveRejected:true,reason:'schema_unapplied',code,httpStatus:r.status});if(code==='23505'||pgMessage.includes('NAVI_DUPLICATE'))throw Object.assign(Error('同じ写真または同じ時間帯・店舗の記録があります。保存済み履歴を確認してください。'),{saveRejected:true,reason:'duplicate',code:code||'23505',httpStatus:r.status});if(code==='P0001'){const reason=pgMessage.includes('Deleted meal identity')?'deleted_meal_identity':pgMessage==='Metadata too large'?'metadata_too_large':pgMessage.startsWith('Existing record differs')?'existing_record_differs':'server_validation';const text=reason==='deleted_meal_identity'?'この記録IDは削除済みの記録と同じため、再登録できません。自動では再送も新しいIDでの保存もしません。':reason==='metadata_too_large'?'保存データが大きすぎるため、サーバーが保存を拒否しました。':reason==='existing_record_differs'?'同じ記録IDの保存済み記録と内容が異なります。保存済み履歴を確認してください。':'サーバー側の確認で保存が拒否されました（'+pgMessage+'）。';throw Object.assign(Error(text),{saveRejected:true,reason,code,pgMessage,httpStatus:r.status});}if(code==='23514'||code==='22001')throw Object.assign(Error('保存内容がデータの条件を満たさないため、サーバーが保存を拒否しました。'),{saveRejected:true,reason:'constraint',code,httpStatus:r.status});throw Object.assign(Error('保存を確認できませんでした。入力を変えずに再試行してください（HTTP '+r.status+'）。'),{httpStatus:r.status});}
   return r.status===204?null:r.json();
  }
  async editMeal(row,patch){
@@ -65,6 +69,29 @@ export class MealClient extends ReadOnlyClient{
   const rows=await this.send('/rest/v1/meals?select=id&id=eq.'+encodeURIComponent(id)+'&user_id=eq.'+encodeURIComponent(owner),undefined,s.access_token,'GET');
   if(this.session()?.user?.id!==owner||!Array.isArray(rows)||rows.some(r=>r.id!==id))throw Error('保存結果を確認できません。');
   return rows.length===1;
+ }
+ async savedMealRecord(id,owner){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw Error('保存待ちIDが不正です。');
+  const s=await this.fresh();if(s.user?.id!==owner)throw Error('ログイン状態が変わりました。');
+  const select=SAVED_MEAL_SELECT;
+  const rows=await this.send('/rest/v1/meals?select='+select+'&id=eq.'+encodeURIComponent(id)+'&user_id=eq.'+encodeURIComponent(owner),undefined,s.access_token,'GET');
+  if(this.session()?.user?.id!==owner||!Array.isArray(rows)||rows.length>1||rows.some(r=>r.id!==id))throw Error('保存結果を確認できません。');
+  if(!rows.length)return null;
+  const row=rows[0];
+  // Required keys are validated on the raw response before anything is
+  // derived from it: a missing key must stay missing, never be filled in.
+  const REQUIRED=['id','user_id','eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence','navi_metadata','meal_details','meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'];
+  const hasKey=(o,k)=>!!o&&Object.prototype.hasOwnProperty.call(o,k);
+  if(REQUIRED.some(k=>!hasKey(row,k)))throw Error('保存結果を確認できません。');
+  if(row.user_id!==owner)throw Error('保存結果を確認できません。');
+  const d=Array.isArray(row.meal_details)?(row.meal_details.length===1?row.meal_details[0]:undefined):row.meal_details;
+  if(!d||typeof d!=='object'||d.meal_id!==id||d.user_id!==owner)throw Error('保存結果を確認できません。');
+  for(const embed of ['meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'])if(!Array.isArray(row[embed]))throw Error('保存結果を確認できません。');
+  for(const img of row.meal_images)if(!img||typeof img!=='object'||img.meal_id!==id||img.user_id!==owner)throw Error('保存結果を確認できません。');
+  for(const embed of ['meal_ingredients','meal_cooking_methods','meal_tags'])for(const r of row[embed])if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'value'))throw Error('保存結果を確認できません。');
+  for(const r of row.meal_analysis)if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'image_id')||!hasKey(r,'result'))throw Error('保存結果を確認できません。');
+  const mealFields={};for(const k of ['eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence'])mealFields[k]=row[k];
+  return {userId:row.user_id,mealFields,metadata:row.navi_metadata,details:d,images:row.meal_images,ingredients:row.meal_ingredients.map(r=>r.value),cookingMethods:row.meal_cooking_methods.map(r=>r.value),tags:row.meal_tags.map(r=>r.value),analysis:row.meal_analysis.map(r=>({image_id:r.image_id,result:r.result}))};
  }
  async mealRows(offset=0){const s=await this.fresh();return this.send('/rest/v1/meals?select=id,navi_metadata&order=id&limit=100&offset='+offset,undefined,s.access_token,'GET');}
  async historyPage(offset=0){

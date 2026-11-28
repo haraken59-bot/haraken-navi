@@ -1,21 +1,22 @@
 import {choosePhotoLocation} from './importer/photo-location-map.js?v=20261030-gps-common-navi';
 import {LOCATION_HELP} from './importer/photo-location.js?v=20261030-gps-common-navi';
-import {createMealSaveJournal} from './meal-save-journal.js?v=20261027-five-core';
-import {saveMealRecoverably} from './meal-save-recovery.js?v=20261027-photo-fingerprint';
+import {createMealSaveJournal} from './meal-save-journal.js?v=20261128-save-payload';
+import {saveMealRecoverably} from './meal-save-recovery.js?v=20261128-save-payload';
+import {projectMetadata,assertMetadataSize} from './save-payload.js?v=20261128-save-payload';
 import {shouldOfferPostSaveStoreLink} from './post-save-store-policy.js?v=20261027-five-core';
 import {linkSavedMeal} from './meal-store-link-recovery.js?v=20261027-five-core';
 import {gpsStatus,confirmPhotoDirection,diagnosticDisplayExtras,directionPendingLine} from './importer/gps-diagnostics.js?v=20261114-navi25-guidance';
 import {chooseStore,photoPoint} from './store-link-ui.js?v=20261027-five-core';
 import {officialStoreName} from './places.js';
-import {canRestoreMealLearning} from './meal-client.js?v=20261027-photo-fingerprint';
-import {prepareMealPhoto,saveMealWithPhotos,downloadMealPhoto} from './meal-photo.js?v=20261030-gps-common-navi';
+import {canRestoreMealLearning} from './meal-client.js?v=20261128-save-payload';
+import {prepareMealPhoto,saveMealWithPhotos,downloadMealPhoto} from './meal-photo.js?v=20261128-save-payload';
 import {buildMeal,parseMealText,gpsComparison,duplicateMeals} from './meal-record.js?v=20261030-gps-common-navi';
 import {normalizeStoreName} from './importer/records.js';
 import {resolveMealStoreId,selectionKey,nameEditApplies} from './meal-store-id.js';
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function mountMealUI({getClient,getOwner,getContext,getDecision,getTest,onSaved,onRefresh,onDeleted=()=>{}}){
  const journal=createMealSaveJournal();
- let photos=[],current=null,history=[],stores=[],pending=null,busy=false,photoBusy=false,account=getOwner(),storeLinkEditKey=null;
+ let photos=[],current=null,history=[],stores=[],pending=null,busy=false,photoBusy=false,account=getOwner(),storeLinkEditKey=null,lastSaveError=null;
  const recordStoreNameEdit=()=>{storeLinkEditKey=selectionKey(getDecision());};
  const mealNameEdited=()=>nameEditApplies(storeLinkEditKey,getDecision());
  const form=$('record-form'),legacySubmit=form.onsubmit;
@@ -94,8 +95,8 @@ export function mountMealUI({getClient,getOwner,getContext,getDecision,getTest,o
   const button=form.querySelector('button[type=submit]'),startOwner=getOwner();busy=true;button.disabled=true;
   try{
    const stored=await journal.read(startOwner);if(startOwner!==getOwner())throw Error('ログイン状態が変わりました。');if(stored)pending=stored.meal;
-   if(!pending){const input={eaten_at:$('meal-date').value,store_name:$('actual-store').value,store_id:resolveMealStoreId(stores,$('meal-store-id').value,$('actual-store').value,getDecision()?.latest_choice,mealNameEdited()),dish_name:$('actual-dish').value,amount_jpy:$('actual-amount').value,satisfaction:$('actual-rating').value,comment:$('meal-comment').value,genre:$('meal-genre').value,companion:$('meal-companion').value,change_reason:[$('change-reason-type').value,$('change-reason').value].filter(Boolean).join('：'),exclude_from_learning:false};pending=buildMeal(input,{photos,current,store:selectedStore(),decision:getDecision(),context:getContext(),isTest:getTest()});const dup=duplicateMeals(pending,history);if(dup.length){pending=null;throw Error('同じ写真の記録があります。共通の食事履歴を確認してください。');}}
-   status('共通履歴へ保存しています…');const result=await saveMealRecoverably({client:getClient(),journal,owner:startOwner,meal:pending,photos,isCurrent:()=>getOwner()===startOwner,approveRetry:()=>confirm('前回の保存結果をまだ確認できません。同じ記録ID・内容で再試行します。現在の入力変更は適用されません。続けますか？')});const saved=result.meal;
+   if(!pending){const input={eaten_at:$('meal-date').value,store_name:$('actual-store').value,store_id:resolveMealStoreId(stores,$('meal-store-id').value,$('actual-store').value,getDecision()?.latest_choice,mealNameEdited()),dish_name:$('actual-dish').value,amount_jpy:$('actual-amount').value,satisfaction:$('actual-rating').value,comment:$('meal-comment').value,genre:$('meal-genre').value,companion:$('meal-companion').value,change_reason:[$('change-reason-type').value,$('change-reason').value].filter(Boolean).join('：'),exclude_from_learning:false};pending=buildMeal(input,{photos,current,store:selectedStore(),decision:getDecision(),context:getContext(),isTest:getTest()});const dup=duplicateMeals(pending,history);if(dup.length){pending=null;throw Error('同じ写真の記録があります。共通の食事履歴を確認してください。');}try{assertMetadataSize(projectMetadata(pending.navi_metadata));}catch(sizeError){pending=null;throw sizeError;}}
+   status('共通履歴へ保存しています…');let result;try{result=await saveMealRecoverably({client:getClient(),journal,owner:startOwner,meal:pending,photos,isCurrent:()=>getOwner()===startOwner,approveRetry:()=>confirm('前回の保存結果をまだ確認できません。同じ記録IDで、保存データを軽量化して再試行します。記録の内容（店名・料理名・日時など）は変わりません。現在の入力変更は適用されません。続けますか？')});lastSaveError=null;}catch(saveError){lastSaveError={message:saveError.message||'',code:saveError.code||null,rejected:!!saveError.saveRejected,unverified:!!saveError.saveUnverified};throw saveError;}const saved=result.meal;
    if(startOwner!==getOwner())throw Error('保存中にアカウントが変わりました。元のアカウントで履歴を確認してください。');
    $('meal-save-recovery').hidden=true;pending=null;photos=[];current=null;storeLinkEditKey=null;form.reset();$('meal-date').value=nowInput();$('meal-gps-status').textContent='現在地は未取得です。写真GPS・店舗GPSと別々に保存します。';showPhotos();
    try{
@@ -117,7 +118,7 @@ export function mountMealUI({getClient,getOwner,getContext,getDecision,getTest,o
    }catch{status('クラウド保存は完了しました。履歴の再取得に失敗したため「履歴を再取得」を押してください。再登録は不要です。');}
   }finally{busy=false;button.disabled=false;void showPendingSave();}
  });
- async function showPendingSave(){const who=getOwner();if(!getClient()?.session()){$('meal-save-recovery').hidden=true;return;}try{const entry=await journal.read(who);if(who!==getOwner())return;$('meal-save-recovery').hidden=!entry;if(entry)status('結果未確認の保存があります。新規保存は停止し、前回の記録を確認・再試行します。');}catch{if(who===getOwner())status('端末の保存待ち領域を確認できません。保存は送信前に停止します。');}}
+ async function showPendingSave(){const who=getOwner();if(!getClient()?.session()){$('meal-save-recovery').hidden=true;return;}try{const entry=await journal.read(who);if(who!==getOwner())return;$('meal-save-recovery').hidden=!entry;if(entry){const le=entry.last_error||(lastSaveError?{kind:lastSaveError.unverified?'unverified':lastSaveError.rejected?'rejected':'unknown',code:lastSaveError.code,message:lastSaveError.message}:null);const reason=le?(le.kind==='rejected'?'（前回の保存は拒否されました'+(le.code?'：'+le.code:'')+'／'+(le.message||'理由不明')+'）':le.kind==='unverified'?'（保存済み記録との内容一致を確認できていません）':'（前回の保存は結果を確認できませんでした）'):'';status('結果未確認の保存があります。新規保存は停止し、前回の記録を確認・再試行します。'+reason);}}catch{if(who===getOwner())status('端末の保存待ち領域を確認できません。保存は送信前に停止します。');}}
  $('meal-save-recovery').onclick=()=>{if(!busy){$('actual-kind').value='store';void form.onsubmit({preventDefault(){}});}};
  void showPendingSave();
  return {async refresh(){void showPendingSave();if(account!==getOwner()){deletionNotice(0);account=getOwner();photos=[];current=null;history=[];pending=null;storeLinkEditKey=null;form.reset();$('meal-date').value=nowInput();showPhotos();renderHistory();}if(!getClient()?.session()){history=[];renderHistory();return;}await reload();void resumeDeletions();stores=await getClient().stores();$('meal-store-id').innerHTML='<option value="">店名で記録（店舗マスタは変更しません）</option>'+stores.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} ${esc(s.area)}</option>`).join('');}};
