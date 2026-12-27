@@ -1,3 +1,4 @@
+import { createOwnerGeoWiring } from './geoapify-owner-wiring.mjs';
 import { createSearchState } from './search-state.mjs';
 import { createSearchService } from './search-service.mjs';
 import { createRuntimeDatabaseConnection } from './db-runtime.ts';
@@ -24,7 +25,7 @@ Deno.serve(createHandler({
   ownerId,
   usage: createUsageReader(database, ownerId),
   knownStores,
-  discover: createSearchService({ knownStores, state, readEnv: (name: string) => Deno.env.get(name) }),
+  discover: createSearchService({ knownStores, state, geoRequestForSearch: createOwnerGeoWiring({database,ownerId,readEnv:(name:string)=>Deno.env.get(name),transport:fetch}), readEnv: (name: string) => Deno.env.get(name) }),
   guestDiscover: createSearchService({ knownStores, state: createGuestState((key: string) => state.cached(key)), readEnv: (name: string) => Deno.env.get(name) }),
   origins: allowedOrigins(Deno.env.get('NAVI_ALLOWED_ORIGINS')),
 }));
