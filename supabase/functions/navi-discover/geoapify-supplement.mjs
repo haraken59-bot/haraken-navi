@@ -125,27 +125,51 @@ function bounded(promise, ms) {
     new Promise((_, reject) => { timer = setTimeout(() => reject(Error('geoapify_timeout')), ms); }),
   ]).finally(() => clearTimeout(timer));
 }
-async function fetchGeoapifyFeatures({center, radius_m, apiKey, fetchImpl, timeoutMs}) {
+async function fetchGeoapifyFeatures({center, radius_m, apiKey, fetchImpl, timeoutMs, signal}) {
   const q = new URLSearchParams({
     categories: 'catering',
     filter: `circle:${center.longitude},${center.latitude},${radius_m}`,
-    limit: '500', lang: 'ja', apiKey,
+    limit: '20', lang: 'ja', apiKey,
   });
   const controller = new AbortController();
   let timer;
+  // Improvement candidate v02 (2026-11-30): an optional caller-provided
+  // signal (the search-scoped overall deadline) is linked into the
+  // request's own AbortController, so a request still in flight when
+  // the caller's deadline fires is actually cancelled, not just ignored.
+  const onExternalAbort = () => controller.abort();
   try {
+    if (signal) {
+      if (signal.aborted) throw Error('geoapify_aborted');
+      signal.addEventListener('abort', onExternalAbort, {once:true});
+    }
     timer = setTimeout(() => controller.abort(), timeoutMs);
     return await bounded(async () => {
       const res = await fetchImpl(`https://api.geoapify.com/v2/places?${q}`, {signal:controller.signal});
       if (!res || !res.ok) throw Error('geoapify_http_error');
       const data = await res.json();
-      return Array.isArray(data?.features) ? data.features : [];
+      if(!Array.isArray(data?.features) || data.features.length>20) throw Error('geo_invalid_body');
+      return data.features;
     }, timeoutMs);
-  } finally { clearTimeout(timer); controller.abort(); }
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+    controller.abort();
+  }
 }
 
 const defaultExactMatch = (term) => (c) =>
   [c.name, c.dish, c.meal_evidence, ...(c.tags || [])].some((x) => String(x || '').includes(term));
+
+// Count pool candidates matching the exact hint term, using the same
+// matcher as the supplement decision. Exported so callers can record the
+// count for diagnostics even when an earlier gate stops the supplement.
+// Returns null when the count is not meaningful (no term / no pool).
+export function countExactMatches(candidates, term, exactMatchFn) {
+  if (!Array.isArray(candidates) || !term) return null;
+  const match = exactMatchFn || defaultExactMatch(term);
+  return candidates.filter(match).length;
+}
 
 // Orchestrator. Never throws: the whole supplement (trigger counting,
 // cache, fetch, conversion, merge) is failure-isolated, and on any error
@@ -161,9 +185,9 @@ const defaultExactMatch = (term) => (c) =>
 export async function supplementCandidates({
   candidates, exactTerm = '', exactMatchFn, center, radius_m,
   apiKey, fetchImpl, cache, now = Date.now,
-  threshold = DEFAULT_THRESHOLD, timeoutMs = DEFAULT_TIMEOUT_MS,
+  threshold = DEFAULT_THRESHOLD, timeoutMs = DEFAULT_TIMEOUT_MS, signal,
 }) {
-  const base = {candidates, supplemented: false, calls: 0};
+  const base = {candidates, supplemented: false, calls: 0, matchCount: null};
   if (!center || !apiKey || !fetchImpl || !exactTerm || !Array.isArray(candidates) ||
       !Number.isFinite(center.latitude) || Math.abs(center.latitude)>90 ||
       !Number.isFinite(center.longitude) || Math.abs(center.longitude)>180 ||
@@ -171,10 +195,10 @@ export async function supplementCandidates({
   const started = now();
   const remaining = () => Math.max(0, timeoutMs - (now() - started));
   let calls = 0;
+  let matchCount = null;
   try {
-    const match = exactMatchFn || defaultExactMatch(exactTerm);
-    const matchCount = candidates.filter(match).length;
-    if (!shouldSupplement({hasHint: true, matchCount, threshold})) return base;
+    matchCount = countExactMatches(candidates, exactTerm, exactMatchFn);
+    if (!shouldSupplement({hasHint: true, matchCount, threshold})) return {...base, matchCount};
     const key = geoapifyCacheKey({latitude:center.latitude, longitude:center.longitude, radius_m});
     let features = null;
     if (cache) {
@@ -186,11 +210,13 @@ export async function supplementCandidates({
     if (!features) {
       if (remaining()<=0) return base;
       // Distinct API credentials must never share a request. The secret stays in memory.
+      // A shared job is bound to the creating caller's signal; callers who
+      // join an in-flight job stay bounded by their own remaining() budget.
       const flightKey = JSON.stringify([key, apiKey]);
       let job = inFlight.get(flightKey);
       if (!job) {
         calls=1;
-        job=fetchGeoapifyFeatures({center,radius_m,apiKey,fetchImpl,timeoutMs:remaining()});
+        job=fetchGeoapifyFeatures({center,radius_m,apiKey,fetchImpl,timeoutMs:remaining(),signal});
         inFlight.set(flightKey,job);
         job.finally(() => { if(inFlight.get(flightKey)===job) inFlight.delete(flightKey); }).catch(()=>{});
       }
@@ -203,6 +229,6 @@ export async function supplementCandidates({
     const extra = features.map(featureToCandidate).filter(Boolean)
       .filter(c => distanceM(center,c)<=radius_m);
     const {candidates:merged,added,duplicates}=mergeSupplement(candidates,extra);
-    return {candidates:merged,supplemented:true,calls,added,duplicates};
-  } catch { return {...base,calls,error:'geoapify_failed'}; }
+    return {candidates:merged,supplemented:true,calls,added,duplicates,matchCount};
+  } catch { return {...base,calls,error:'geoapify_failed',matchCount}; }
 }

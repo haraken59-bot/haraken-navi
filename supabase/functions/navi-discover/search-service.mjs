@@ -1,6 +1,6 @@
 import {adaptiveNearby} from './adaptive-search.mjs';
-import {supplementCandidates} from './geoapify-supplement.mjs';
-import { stageLogger } from './diagnostics.mjs';
+import {supplementCandidates, countExactMatches} from './geoapify-supplement.mjs';
+import { stageLogger, supplementDiagLogger } from './diagnostics.mjs';
 import { knownPlace } from './known-places.mjs';
 import { normalizeHotpepper } from '../../../app/scripts/hotpepper-service.mjs';
 import { withinSearch } from '../../../app/places.js';
@@ -24,26 +24,50 @@ export async function cacheKey(provider, input) {
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical));
   return 'v1:'+provider+':'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
 }
-// NAVI-23 Geoapify supplement binding (stage 1). The daily counter lives in
-// per-isolate memory only: it is a soft guard (target 20/day), not a hard cap.
-// Restarts, parallel isolates and in-flight additions can let the real count
-// exceed the target; that behaviour is accepted by design (see instructions).
-export const GEOAPIFY_DAILY_LIMIT = 20;
-export function jstDateString(nowMs) {
-  return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(nowMs));
-}
+// DB only, including concurrent isolates.
 export function supplementTimeoutMs(elapsedMs) {
   return Math.max(0, Math.min(5000, 18000 - elapsedMs - 1000));
 }
-export function createSearchService({state,readEnv,request=fetch,uuid=()=>crypto.randomUUID(),now=()=>Date.now(),log,knownStores=async()=>[],sleep=ms=>new Promise(r=>setTimeout(r,ms))}) {
+// Improvement candidate (2026-11-30): separated time frames. The legacy
+// supplementTimeoutMs above derives the supplement window from what the
+// Hot Pepper frame (18s) has left, so a slow Hot Pepper phase starves the
+// supplement entirely. supplementBudgetMs instead gives the supplement
+// its own frame of SUPPLEMENT_FRAME_MS measured from the decision point,
+// bounded by an overall cap SUPPLEMENT_OVERALL_CAP_MS on the elapsed time
+// since the search started. The Hot Pepper frame itself is unchanged.
+export const SUPPLEMENT_FRAME_MS = 5000;
+export const SUPPLEMENT_OVERALL_CAP_MS = 60000;
+export function supplementBudgetMs(elapsedMs) {
+  if (!Number.isFinite(elapsedMs) || elapsedMs >= SUPPLEMENT_OVERALL_CAP_MS) return 0;
+  return Math.max(0, Math.min(SUPPLEMENT_FRAME_MS, SUPPLEMENT_OVERALL_CAP_MS - elapsedMs));
+}
+// Improvement candidate v02 (2026-11-30): what the overall cap is, and
+// is not. SUPPLEMENT_OVERALL_CAP_MS is a deadline for the supplement
+// START and budget decision only: supplementBudgetMs returns 0 once
+// the decision point is at or past the cap, so no new supplement work
+// begins after it. It is NOT a forced termination of the search as a
+// whole: nothing aborts the Hot Pepper phase or the post-processing
+// when the cap passes (only the platform runtime limit bounds those),
+// and a supplement already in flight is bounded by its own effective
+// timeout below, not by the cap itself. The v02 changes narrow the
+// remaining gaps: (1) a post-processing reserve, so the supplement
+// must finish SUPPLEMENT_POSTPROCESS_RESERVE_MS before the cap,
+// leaving room for the candidate mapping and response shaping that
+// follow it; (2) a search-scoped abort signal, fired at the cap, that
+// cancels a Geoapify request still in flight at that point instead
+// of merely ignoring its result. Both constants remain candidate
+// values, not settled ones.
+export const SUPPLEMENT_POSTPROCESS_RESERVE_MS = 2000;
+export function supplementEffectiveTimeoutMs(elapsedMs) {
+  const budget = supplementBudgetMs(elapsedMs);
+  if (budget <= 0) return 0;
+  return Math.max(0, Math.min(budget, SUPPLEMENT_OVERALL_CAP_MS - SUPPLEMENT_POSTPROCESS_RESERVE_MS - elapsedMs));
+}
+/** @param {{geoRequestForSearch?:Function,state:object,readEnv:Function,request?:Function,uuid?:Function,now?:Function,log?:Function,knownStores?:Function,sleep?:Function}} options */
+export function createSearchService({geoRequestForSearch,state,readEnv,request=fetch,uuid=()=>crypto.randomUUID(),now=()=>Date.now(),log,knownStores=async()=>[],sleep=ms=>new Promise(r=>setTimeout(r,ms))}) {
   const stage=stageLogger(log);
+  const supplementDiag=supplementDiagLogger(log);
   const geoCache=new Map();
-  const geoCounter={date:null,count:0};
-  function geoCountToday() {
-    const today=jstDateString(now());
-    if(geoCounter.date!==today){geoCounter.date=today;geoCounter.count=0;}
-    return geoCounter.count;
-  }
   let lastProviderFinished=null;
   async function stateCall(method,...args) {
     try { const result=await state[method](...args);
@@ -121,7 +145,7 @@ export function createSearchService({state,readEnv,request=fetch,uuid=()=>crypto
       throw Error('search_unavailable');
     }
   }
-  return async input => {
+  return async (input, identity) => {
     let center;
     if(input.latitude!=null&&input.longitude!=null)center={latitude:input.latitude,longitude:input.longitude,label:'指定座標周辺'};
     else if(input.gpsLatitude!=null&&input.gpsLongitude!=null)center={latitude:input.gpsLatitude,longitude:input.gpsLongitude,label:'GPSの現在地周辺'};
@@ -157,31 +181,56 @@ export function createSearchService({state,readEnv,request=fetch,uuid=()=>crypto
     // NAVI-23: optional Geoapify supplement. Failure-isolated: any problem
     // leaves the Hot Pepper result untouched. Enabled only when the flag is
     // exactly 'true' (R-01); the API key alone never triggers a call.
+    // Improvement candidate (2026-11-30): the supplement runs in its own
+    // time frame (supplementBudgetMs), separated from the Hot Pepper frame,
+    // and every branch decision is recorded in an internal diagnostics
+    // object (source_data.geoapify_diag, dropped from the public response
+    // by publicSearchResult) plus an allow-listed stage literal. The
+    // diagnostics never contain the API key, credentials, the hint text
+    // or search coordinates: only the branch, measured times and counts.
+    // v02: the call uses the effective timeout (post-processing reserve
+    // applied) and a search-scoped abort signal fired at the overall cap;
+    // the same diagnostics are also emitted as one fixed-format server
+    // log line (see supplementDiagLogger in diagnostics.mjs).
     let finalCandidates=value.candidates,geoSupplemented=false,geoData=null,geoStatus='disabled';
-    if(readEnv('GEOAPIFY_SUPPLEMENT_ENABLED')==='true'){
+    const hpElapsedMs=now()-started;
+    const budgetMs=supplementBudgetMs(hpElapsedMs);
+    const timeoutMs=supplementEffectiveTimeoutMs(hpElapsedMs);
+    // Diagnostics only: a malformed candidate must never fail the whole
+    // search (C-R08). Unknown match count stays null, never 0.
+    let hintMatchCount=null;
+    try{hintMatchCount=input.hint?countExactMatches(value.candidates,input.hint):null;}catch{hintMatchCount=null;}
+    let geoCalls=null;
+    if(identity && typeof geoRequestForSearch==='function' && input.gpsLatitude==null && input.gpsLongitude==null && readEnv('GEOAPIFY_SUPPLEMENT_ENABLED')==='true'){
       const apiKey=readEnv('GEOAPIFY_API_KEY');
       if(!apiKey)geoStatus='no_key';
-      else if(geoCountToday()>=GEOAPIFY_DAILY_LIMIT)geoStatus='limit_reached';
+      else if(typeof geoRequestForSearch!=='function')geoStatus='disabled';
       else{
-        const timeoutMs=supplementTimeoutMs(now()-started);
         if(timeoutMs<=0)geoStatus='no_budget';
         else{
+          const overallAbort=new AbortController();
+          const overallTimer=setTimeout(()=>overallAbort.abort(),Math.max(0,SUPPLEMENT_OVERALL_CAP_MS-hpElapsedMs));
           try{
-            const res=await supplementCandidates({candidates:value.candidates,exactTerm:input.hint,center,radius_m:value.radius_m,apiKey,fetchImpl:request,cache:geoCache,now,timeoutMs});
-            if(!res||typeof res.calls!=='number'){geoCounter.count=GEOAPIFY_DAILY_LIMIT;geoStatus='error';}
+            const guardedRequest=await geoRequestForSearch({deadline:now()+timeoutMs,signal:overallAbort.signal,identity});
+            if(typeof guardedRequest!=='function')throw Error('geo_guard_unavailable');
+            const res=await supplementCandidates({candidates:value.candidates,exactTerm:input.hint,center,radius_m:value.radius_m,apiKey,fetchImpl:guardedRequest,cache:geoCache,now,timeoutMs,signal:overallAbort.signal});
+            if(!res||typeof res.calls!=='number'){geoStatus='error';}
             else{
-              geoCounter.count+=res.calls;
+              geoCalls=res.calls;
               geoSupplemented=res.supplemented===true;
               if(geoSupplemented)finalCandidates=res.candidates;
               geoData={supplemented:geoSupplemented,added:res.added||0,duplicates:res.duplicates||0,calls:res.calls};
               geoStatus=res.error?'failed':(geoSupplemented?'ok':'not_needed');
             }
-          }catch{geoCounter.count=GEOAPIFY_DAILY_LIMIT;geoStatus='error';}
+          }catch{geoStatus='error';}finally{clearTimeout(overallTimer);}
         }
       }
     }
+    const geoDiag={status:geoStatus,hp_elapsed_ms:hpElapsedMs,budget_ms:budgetMs,timeout_ms:timeoutMs,hint_match_count:hintMatchCount,calls:geoCalls};
+    stage('geoapify_'+geoStatus);
+    supplementDiag(geoDiag);
     return {center,radius_m:value.radius_m,candidates:finalCandidates.map(c=>({...c,area:center.label})),search_radii:value.search_radii,search_terms:value.search_terms,
-      fetched_at:value.fetched_at,source_data:{hotpepper:value,...(geoData?{geoapify:geoData}:{})},source:'Hot Pepper',source_status:{hotpepper:'ok',osm:'not_requested',geoapify:geoStatus},...(geoSupplemented?{geoapify_supplement:true}:{}),
+      fetched_at:value.fetched_at,source_data:{hotpepper:value,...(geoData?{geoapify:geoData}:{}),geoapify_diag:geoDiag},source:'Hot Pepper',source_status:{hotpepper:'ok',osm:'not_requested',geoapify:geoStatus},...(geoSupplemented?{geoapify_supplement:true}:{}),
       pending:false,degraded:value.partial,truncated:value.partial,warning:value.partial?'取得上限または通信制限のため一部の店舗のみです。':'',
       ranking_context:{direction:input.direction,category:input.category,portion:input.portion,budget:input.budget,mode:input.mode}};
   };

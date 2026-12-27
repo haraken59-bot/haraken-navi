@@ -1,3 +1,14 @@
+## 2026-12-27 Geoapify正式導入・初回通常利用最終照合・区分A正本同期
+
+- r2本番DB導入、Edge v36配備、限定通信1回と停止確認（12/26）。PR #45、release #13帰属表示公開（公開SHA 6ea7527606cc6752e429ec5e3d202937625a52cc）。
+- SQL v03隔離33件32 PASS/1 CONDITIONAL/0 FAIL。12/27 C/D正式有効化、制御2件true、DB enabled/auto_issue=true、Edge v37（Secrets更新に伴い7関数46ファイル不変）。
+- E本人検索1回・自動発行/消費/通信/完了各1。15:14 JST事業者全キー累計2リクエスト/2クレジット（利用者画面）とDB累計2一致。15:14:39 JST READ ONLYで本日1/20、残19、429・未解決・追加履歴0。DB構造20/20・提供元表示確認済み。正式導入・初回利用PASS（検証範囲限定）。
+- 区分Aユーザー一括承認に基づく正本登録：配備済みEdge v37の21ファイル全バイト一致、GitHub差分9件（更新5・新規4）と管理文書2件のみ。同時に台帳別版への同期を行う。main反映後に正本登録完了とし、公開SHAは変更しない。
+- 本変更は本番DB・Secrets・Edge再配備・Pages再公開を行わない。運用安全制限・その他HOLD・固定テストv06/正式139試験NOTRUN維持。残存制約はNAVI_STATUS最新節を参照。
+- 最終報告 https://drive.google.com/open?id=1vAqRlDmAUtRGCZ0AVZ8WH-BarRotgV2J 、最終照合JSON https://drive.google.com/open?id=16YCTDYtiVRsqSLMjhKKf9t8scmSYrMu2 。
+
+---
+
 ## 2026-11-29 release #12・保存復旧・NAVI-15-B完了／文書同期
 
 - PR #43 マージ済み。公開対象SHA `4ba902c50845c1325f43d3cde182d81bcbc915e8`、release #12、run 46185134206（package/deploy成功をChatで確認）。Work報告 v02: https://docs.google.com/document/d/18e0KaNcbDnx16zC4_ukYEjCPQkWjHJ9z/edit 。manifest 58件一致、配信57件一致、.nojekyllは既知の404。Android通常Chrome・Chrome Betaで Version 20261128-save-payload 表示確認。PC幅・隔離ブラウザ全JS確認は未完了。公開総合 CONDITIONAL PASS。

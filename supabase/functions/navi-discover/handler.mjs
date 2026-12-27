@@ -20,6 +20,7 @@ export function allowedOrigins(config) {
 
 // Auth server validates the supplied user JWT. Never trust a locally decoded sub.
 // Works with legacy and asymmetric user JWTs; no JWT signing secret is needed.
+/** @param {{supabaseUrl?:string,publishableKey?:string,request?:typeof fetch}} options */
 export function createUserVerifier({ supabaseUrl, publishableKey, request = fetch } = {}) {
   let endpoint;
   try {
@@ -45,8 +46,8 @@ export function createUserVerifier({ supabaseUrl, publishableKey, request = fetc
 
 // runAuthenticated is server-side wiring only, never selected by request input.
 // The current skeleton does no work and therefore opens no database connection.
-export function createHandler({ verifyUser, database, discover, guestDiscover, usage = async () => [], knownStores = async () => [], ownerId, runAuthenticated = async () => {},
-  origins = allowedOrigins(), log }) {
+export function createHandler({ verifyUser, database, discover, guestDiscover, usage = async () => [], knownStores = async () => /** @type {object[]} */ ([]), ownerId, runAuthenticated = async () => {},
+  origins = allowedOrigins(), log = undefined }) {
   const stage = stageLogger(log);
   const admitGuest = guestAdmission();
   return async req => {
@@ -117,7 +118,7 @@ export function createHandler({ verifyUser, database, discover, guestDiscover, u
         try { input = parseSearch(new URL(req.url).searchParams); }
         catch { stage('discover_failed'); return reply(400, 'invalid_search'); }
         stage('discover_params_ok');
-        try { const response = Response.json(await discover(input), { status: 200, headers }); stage('discover_complete'); return response; }
+        try { const response = Response.json(await discover(input, {user_id: identity.user_id}), { status: 200, headers }); stage('discover_complete'); return response; }
         catch { stage('discover_failed'); return reply(503, 'search_unavailable'); }
       }
       // Verified identity is internal only. No query/body owner value is used.

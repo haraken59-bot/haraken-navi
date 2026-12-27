@@ -1,3 +1,17 @@
+# 2026-12-27 現在状態（Geoapify正式導入・区分A正本同期）
+
+本節を現在状態として最優先する。下位の記録は各時点の履歴であり、削除しない。区分Aのユーザー一括承認範囲は配備済みEdgeソース9ファイルのGitHub登録、管理文書2件、台帳新規版のみ。再配備・アプリ再公開・本番DB/設定変更は含まない。
+
+- Geoapify正式導入・有効化・初回通常利用・事業者数量照合はPASS（2026-12-27、承認済み検証範囲）。本番DB導入はr2、Edge navi-discover v37（v36から制御Secrets変更による版数更新、7関数46ファイル不変）。DB enabled/auto_issue=true、制御Secrets2件true、限定attempt ID不在（有効化時点の確認）。
+- E本人検索1回（14:45 JST）、自動発行・消費・dispatch・HTTP完了各1、候補3件とGeoapify/OSM帰属表示、UTC日更新・60秒制御、事後構造20/20。15:14:39 JSTのREAD ONLY再照合：履歴累計2/消費2/dispatch2/完了2、automatic1、本日使用1/20・残19、429・未解決・未消費有効0。事業者統計は利用者提示画面で15:14 JST累計2 requests/2 credits（全APIキー、UTC 11/27–12/27）と一致。14:47時点1/1は履歴。事業者側は画面証跡であり独立API取得ではない。
+- 公開はrelease #13（PR #45 帰属表示のみ、公開SHA 6ea7527606cc6752e429ec5e3d202937625a52cc、57/57配信一致、.nojekyllは既知404）。今回の正本同期コミットは公開SHAと別。再公開・Edge再配備を行わない。
+- 区分A登録差分は配備済みv37と承認済み原本が21/21バイト一致、GitHub基準mainとの差は更新5・新規4、既存一致12（共通3含む）。本変更がmainに反映された時点で正本登録完了とする。対象は navi-discover の diagnostics.mjs、geoapify-supplement.mjs、handler.mjs、index.ts、search-service.mjs の更新、geoapify-db-adapter.mjs、geoapify-guarded-request.mjs、geoapify-owner-wiring.mjs、geoapify-request-factory.mjs の新規。その他ファイル変更なし（本管理文書2件を除く）。
+- 運用制限：UTC日20、直近24時間20、60秒間隔、UTC日界・429抑止。日次リセット実時刻UNKNOWN、停止優先は運用排他依存、dispatch済み通信取消不可、AT05実時間・AT15実Secrets停止は未実測、既存管理アクセス例外・既存Secrets値直接再照合未実施。F異常停止は既承認範囲、復旧/再有効化は別承認。定期統計照合を継続。
+- SQL v03隔離33件は32 PASS/1 CONDITIONAL/0 FAIL、正式139試験NOTRUN、NV-05固定テストv06/G2/P5・旧GEO01 r24退役保全・他案件のHOLD維持。台帳の正式分類・集計は本同期だけで変更しない。
+- 根拠：最終報告 https://drive.google.com/open?id=1vAqRlDmAUtRGCZ0AVZ8WH-BarRotgV2J 、最終照合JSON https://drive.google.com/open?id=16YCTDYtiVRsqSLMjhKKf9t8scmSYrMu2 、有効化報告 https://drive.google.com/open?id=1Xrsua_saUW-4w_cqrrw_X1LOzbh6H5yi 。ローカルPC作業コピーの状態は未確認。
+
+---
+
 # 2026-11-29 現在状態（本節を最優先）
 
 以下は従来の全節に優先する。旧記録は履歴として保持する。公開SHAと文書同期後のmainは区別する。今回の同期基準mainは公開SHAと同一。
