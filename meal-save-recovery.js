@@ -78,12 +78,21 @@ export function pgRealVerdict(stored,journal){
  return possible.size===1?'match':'ambiguous';
 }
 
+// Exact IEEE 754 binary32 bits of a journal value, as 8 lowercase hex
+// digits (big-endian, matching pg_catalog.encode(pg_catalog.float4send(x),
+// 'hex') on the database side). Returns null for anything that is not a
+// finite number, so an unusable journal value can never "match".
+const bitsView=new DataView(new ArrayBuffer(4));
+export function float32BitsHex(value){
+ if(typeof value!=='number'||!Number.isFinite(value))return null;
+ bitsView.setFloat32(0,value);
+ return bitsView.getUint32(0).toString(16).padStart(8,'0');
+}
 function setMatches(storedValues,journalValues){
  if(!Array.isArray(storedValues)||!Array.isArray(journalValues))return false;
  const a=new Set(storedValues),b=new Set(journalValues);
  return a.size===b.size&&[...b].every(v=>a.has(v));
 }
-
 // An existing row is only treated as "already saved" when its content is
 // verified against the journal entry:
 // - the stored navi_metadata must equal the journal metadata (pre-fix
@@ -92,9 +101,11 @@ function setMatches(storedValues,journalValues){
 //   the whole JSONB metadata and answers 'Existing record differs');
 // - every journal-carried field on meals and on meal_details must match
 //   under the strict rules above, with DB-side defaults accounted for,
-//   and ai_confidence handled conservatively (NULL must match NULL
-//   exactly; a non-NULL value suspends automatic matching until the
-//   REST rendering of a real value is formally determined);
+//   and ai_confidence handled exactly (NULL must match NULL exactly;
+//   a non-NULL value must match the stored float4 bit-for-bit through
+//   the aiBits supplied with the read-only snapshot RPC reply — the
+//   REST number itself is never treated as identifying, and without
+//   a bits result the v07 suspension applies);
 // - confirmed_values and field_provenance are stored without DB-side
 //   transformation, so they must be fully equal;
 // - ingredients / cooking_methods / tags must equal the journal's values
@@ -109,7 +120,7 @@ function setMatches(storedValues,journalValues){
 // decided on the parsed values returned by the API. Missing, malformed
 // or unverifiable data returns false: the journal is kept and neither an
 // automatic resend nor a clear is performed.
-export function verifyExistingRecord(record,meal,owner){
+export function verifyExistingRecord(record,meal,owner,aiBits){
  if(!record||!record.metadata||!record.details||!record.mealFields)return false;
  if(record.userId!==owner)return false;
  let attached;
@@ -122,14 +133,28 @@ export function verifyExistingRecord(record,meal,owner){
  if(!has(record.mealFields,'ai_confidence'))return false;
  const jac=meal.ai_confidence;
  if(jac==null){if(record.mealFields.ai_confidence!==null)return false;}
- // A non-NULL ai_confidence is not auto-matched. Until the REST
- // rendering of a real value is formally determined, an
- // intermediate-precision rendering cannot be fully excluded, so
- // no stored number is treated as identifying the journal value:
- // the record stays unverified, the journal is kept, and nothing
- // is resent or cleared automatically. pgRealVerdict is retained
- // for the future determination.
- else return false;
+ // A non-NULL ai_confidence is matched only through the exact float4
+ // bits obtained from the read-only snapshot RPC: the REST number itself
+ // is never treated as identifying, because its rendering is still
+ // undetermined. Without a bits result (aiBits undefined — the RPC is
+ // not applied, unavailable, or its call failed) the v07 suspension
+ // is unchanged: no match, the journal is kept, and nothing is resent
+ // or cleared automatically. pgRealVerdict is retained for the
+ // future rendering determination.
+ else{
+  if(record.mealFields.ai_confidence===null)return false;
+  if(!aiBits||aiBits.status!=='found')return false;
+  if(typeof jac!=='number'||jac<0||jac>1)return false;
+  // The journal value is compared as transmitted: the save RPC takes
+  // the meal as JSON and JSON.stringify(-0) is "0", so a -0 journal
+  // value was stored as +0.0 (the DB-side numeric/float8 -> real
+  // conversions likewise normalize -0.0 to +0.0; both verified
+  // against PostgreSQL 17.12, where only a text-parsed '-0'::real
+  // keeps 80000000 — a state the app's save path cannot produce).
+  // float32BitsHex itself stays bit-faithful.
+  const expected=float32BitsHex(jac===0?0:jac);
+  if(expected===null||aiBits.bits!==expected)return false;
+ }
  for(const field of DETAIL_FIELDS)if(!fieldMatches(record.details,meal,field))return false;
  for(const group of ['confirmed_values','field_provenance']){
   if(!has(meal,group))continue;
@@ -192,7 +217,31 @@ export async function saveMealRecoverably({client,journal,owner,meal,photos,isCu
   try{record=await client.savedMealRecord(entry.meal.id,owner);}catch{return 'unverifiable';}
   if(record===null)return 'absent';
   if(!record||typeof record!=='object')return 'unverifiable';
-  return verifyExistingRecord(record,{...entry.meal,photos:entry.photos},owner)===true?'verified':'unverifiable';
+  const mealForCheck={...entry.meal,photos:entry.photos};
+  if(verifyExistingRecord(record,mealForCheck,owner)===true)return 'verified';
+  // Bits path: only a non-NULL journal ai_confidence needs an extra
+  // read-only RPC. The NULL path above never reaches this branch, so
+  // it costs no extra request. Every failure below keeps the v07
+  // outcome: 'unverifiable', the journal is kept, nothing is resent.
+  if(entry.meal.ai_confidence==null)return 'unverifiable';
+  // Snapshot path (v04, the only route for a non-NULL journal
+  // ai_confidence): the snapshot RPC returns the record and the exact
+  // float4 bits from a single statement, hence a single database
+  // snapshot, and the verdict is decided by that reply alone.
+  // Method A (the bits RPC plus the sandwich recheck, v02/v03) is
+  // abolished: there is no automatic fallback. A missing snapshot
+  // method (an older client), the RPC not applied (404), a permission
+  // error (403), a failed or timed-out request, an authentication
+  // change, a null reply (the record is not visible; the reason is
+  // not distinguished), a malformed reply and a content mismatch are
+  // all 'unverifiable': the journal is kept and nothing is resent,
+  // cleared or registered twice.
+  if(typeof client.savedMealSnapshot!=='function')return 'unverifiable';
+  let snap;
+  try{snap=await client.savedMealSnapshot(entry.meal.id,owner);}catch{return 'unverifiable';}
+  if(snap===null)return 'unverifiable';
+  if(!snap||typeof snap!=='object'||!snap.record||typeof snap.record!=='object')return 'unverifiable';
+  return verifyExistingRecord(snap.record,mealForCheck,owner,snap.aiBits)===true?'verified':'unverifiable';
  };
  if(old||entry.meal.id!==meal.id){
   const st=await verifyStored();check();
