@@ -76,6 +76,31 @@ jobs:
           from pathlib import Path
           import os, hashlib, shutil, subprocess
           allowed = ['.nojekyll', 'action-options.js', 'api.js', 'candidate-card.js', 'discovery.js', 'domain.js', 'genre-fit.js', 'hidaka-context.js', 'icons/icon-192-v20261011.png', 'icons/icon-192-v20261011b.png', 'icons/icon-192-v20261012-step1.png', 'icons/icon-192.png', 'icons/icon-512-v20261011.png', 'icons/icon-512-v20261011b.png', 'icons/icon-512-v20261012-step1.png', 'icons/icon-512.png', 'icons/icon-maskable-192-v20261011.png', 'icons/icon-maskable-192-v20261011b.png', 'icons/icon-maskable-192-v20261012-step1.png', 'icons/icon-maskable-512-v20261011.png', 'icons/icon-maskable-512-v20261011b.png', 'icons/icon-maskable-512-v20261012-step1.png', 'importer/domain.js', 'importer/gps-diagnostics.js', 'importer/jpeg-ref-diagnostics.js', 'importer/locations.js', 'importer/photo-location-map.js', 'importer/photo-location.js', 'importer/photos.js', 'importer/records.js', 'index.html', 'internal-delete-test/index.html', 'internal-delete-test/page.js', 'internal-delete-test/runner.js', 'internal-delete-test/test.css', 'main.js', 'manifest.webmanifest', 'meal-client.js', 'meal-photo.js', 'meal-record.js', 'meal-save-journal.js', 'meal-save-recovery.js', 'meal-store-id.js', 'meal-store-link-recovery.js', 'meal-ui.js', 'now-context.js', 'photo-osm-search.js', 'photo-store-candidates.js', 'photo-store-test.html', 'places.js', 'post-save-store-policy.js', 'public-config.json', 'save-payload.js', 'session.js', 'storage.js', 'store-link-ui.js', 'style.css', 'vendor/exifr.mjs']
+          # Release 14 must remain deployable without the Stage 1 files.
+          release = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          if release != '46b52ab14721f65b7fd6774c70063fcfb6fe7123':
+              ph04 = {
+                  'ph04-assets/ort-wasm-simd-threaded.jsep.mjs': '08fb86ec433c78bfb032c5d84a68b8e8e5a8d81268fa39e24314179a5767a5b9',
+                  'ph04-assets/ort-wasm-simd-threaded.jsep.wasm': 'c46655e8a94afc45338d4cb2b840475f88e5012d524509916e505079c00bfa39',
+                  'ph04-assets/transformers.min.js': 'aa5002b70e789798da263f5f99c62bd3e8fcd0c119258a493c40c180648365fa',
+                  'ph04-glue.js': 'eee96fce9ead94af9eb75c03ae0c02733b43ca00effe3a9b6feedc008f27f013',
+                  'ph04-local-worker.js': 'd32d80b5fcb15b05ce4b78522bbdfeb93d285a77537a35d74d54c77368abda4d',
+                  'ph04/meal-analysis-adapter.js': '612ae2434c4106cb3471757375dd1d98646d4c790a2185d7e9eb91e5c8349156',
+                  'ph04/meal-analysis-aggregate.js': '963218b5c1f9d5dbec79122447c3562ad92efa4f6089799ca0397e55dfb22761',
+                  'ph04/meal-analysis-config.js': '2c517343b495d2e1c5a780f34e3e5f839fa0a905378d459bd11501305e29e796',
+                  'ph04/meal-analysis-diagnostics.js': '7c5fa701cf1f5bdcfac9ad95632cb197415a387619598e5be3cbc1204d9b81ad',
+                  'ph04/meal-analysis-host.js': '66546b03c3baf60259340ce11a19d2bdf87c637a20e4c2c9b14c3207438332ff',
+                  'ph04/meal-analysis-net.js': '5df243b86378872846b4ec203981125022620477a912e6cd3d773bd3081253ce',
+                  'ph04/meal-analysis-queue.js': '99460e31b2b2537f8446d0f3f9f2e2d170e3537cc1897801fa0f403ae7bb993d',
+                  'ph04/meal-analysis-recommend.js': 'c4392005ff36fdeab4796e9bb98e96891168bd5e2a76c9c25bb90b1b6815d27a',
+                  'ph04/meal-analysis-rules.js': '4fea5f45adea77d2eb6e3f4c65a77fd4a62d2b0e65194b34d116789fc759baaa',
+                  'ph04/meal-analysis-worker.js': '4fc1ef0f2d7307decbf7ba56b10a41c48245232e32187e30f35d82104ea0b32f',
+              }
+              if len(ph04) != 15 or set(ph04).intersection(allowed):
+                  raise SystemExit('STOP: PH04_INVENTORY')
+              allowed.extend(ph04)
+          else:
+              ph04 = {}
           dest = Path(os.environ['RUNNER_TEMP']) / 'pages-site'
           dest.mkdir(exist_ok=False)
           source = Path.cwd().resolve()
@@ -94,6 +119,8 @@ jobs:
               target=dest/p
               target.parent.mkdir(parents=True,exist_ok=True)
               shutil.copyfile(p,target)
+              if name in ph04 and hashlib.sha256(target.read_bytes()).hexdigest() != ph04[name]:
+                  raise SystemExit('STOP: PH04_ASSET_CHANGED')
               lines.append(hashlib.sha256(target.read_bytes()).hexdigest()+'  '+name)
           if sorted(str(p.relative_to(dest)) for p in dest.rglob('*') if p.is_file()) != sorted(allowed):
               raise SystemExit('STOP: ARTIFACT_INVENTORY_MISMATCH')

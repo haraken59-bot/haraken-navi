@@ -3,6 +3,9 @@ import {genreFit,requestedGenre,genreStrength} from './genre-fit.js';
 import {hidakaContext} from './hidaka-context.js';
 import {priceDetails,distanceKm,outsidePublishedHours} from './places.js?v=20261027-budget-fix';
 import {learningRecords} from './storage.js';
+import {aiAdjustment} from './ph04/meal-analysis-recommend.js';
+// Stage 1: recommendation reflection preserved but disabled.
+const PH04_RECOMMENDATION_ENABLED=false;
 export const DEFAULT_CONTEXT={mode:'eat',desire:'',category:'おまかせ',portion:'',budget:null,minutes:null,transport:'walk',weather:'unknown',occasion:'normal',companions:1,soloWish:3,socialWish:3,round:1,returnBy:'',tomorrow:'',direction:'',area:'',region:'福岡市'};
 export function japanDay(now=new Date()){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(now);}
 export function weekday(now=new Date()){return new Date(now.toLocaleString('en-US',{timeZone:'Asia/Tokyo'})).getDay();}
@@ -111,6 +114,7 @@ function mealFit(c,t){
  const base=regular?(t.mealTime?16:6):light?(t.mealTime?-18:-4):0;
  return {score:base+(preference?.score||0),reason:[t.mealTime&&regular?t.mealTime+'の通常食として比較':null,preference?.favorite?'本人の食事傾向を参考':null,preference?.satisfied?'満足度の高かった料理・ジャンルを参考':null,preference?.recent3?'直近の重複も考慮':null].filter(Boolean).join('・')};
 }
+function explicitAiBlock(ctx){return Boolean(ctx.desire?.trim()||(ctx.category&&ctx.category!=='おまかせ'));}
 export function recommend(candidates,ctx,records=[],food={},events=[],now=new Date()){
  ctx=normalizeConditions(ctx);
  const weights={fun:35,reliable:25,money:20,time:15,novel:5};if(ctx.occasion==='work'){weights.time+=20;weights.reliable+=15;}if(ctx.occasion==='holiday'){weights.fun+=10;weights.novel+=10;}if(ctx.direction==='cheap')weights.money+=60;if(ctx.direction==='near')weights.time+=65;if(ctx.weather==='bad')weights.time+=30;if(ctx.direction==='sure')weights.reliable+=35;if(ctx.direction==='adventure')weights.novel+=40;
@@ -137,7 +141,7 @@ export function recommend(candidates,ctx,records=[],food={},events=[],now=new Da
   const reliabilityAdjustment=ctx.direction==='sure'?Math.min(8,entries*3)-Math.min(16,failures*5)+(familiarity?6:0)+(c.hours?4:0)+(pricing.labels[0]!=='予算未確認'?2:0):0;
   let score=weights.fun*(rating/5)*ageFactor(c.observed_at,730,now)+weights.reliable*op.certainty+weights.money*priceScore+weights.time*(travel==null?0.2:Math.max(0,1-travel/40))+weights.novel*(familiarity?0.2:1)+favorite*5+reliabilityAdjustment;
   if(!match)score-=Math.min(recent.length*1.5,6);if(food.bias?.signals?.noodle_streak&&!match&&(c.tags||[]).includes('麺'))score-=2;
-  const fit=omakase&&c.kind==='store'?mealFit(c,tendencies):{score:0,reason:''};score+=fit.score;if(op.outside_hours)score-=18;if(tendencies.mealTime==='昼食'&&/^なし/.test(c.hotpepper?.lunch||''))score-=18;
+  const fit=omakase&&c.kind==='store'?mealFit(c,tendencies):{score:0,reason:''};score+=fit.score;if(PH04_RECOMMENDATION_ENABLED&&!explicitAiBlock(ctx))score+=aiAdjustment({recentEstimatedMeals:food.ai_recent_estimated||[],candidate:c,rpcFailed:food.ai_tendency_failed===true});if(op.outside_hours)score-=18;if(tendencies.mealTime==='昼食'&&/^なし/.test(c.hotpepper?.lunch||''))score-=18;
   if(ctx.direction==='sure'&&familiarity&&rating>=4)score+=18;
   if(ctx.direction==='adventure')score+=Math.max(0,12-recent.length*4)*(familiarity?0.25:1);
   if(ctx.budget&&pricing.value>ctx.budget)score-=20*pricing.confidence;
