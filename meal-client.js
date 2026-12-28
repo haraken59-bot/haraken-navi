@@ -9,6 +9,27 @@ export const canRestoreMealLearning=row=>row?.navi_metadata?.is_test===true&&row
 // isolated read-only verification tool reads the same shape.
 export const SAVED_MEAL_SELECT='id,user_id,eaten_at,meal_period,category,genre,staple_food,volume_visual,vegetable_level,drink_status,drink_type,review_status,ai_confidence,navi_metadata,meal_details(meal_id,user_id,store_id,unlinked_store_name,dish_name,amount_jpy,satisfaction,comment,source_type,source_reference,confirmed_values,field_provenance,area),meal_images(id,meal_id,user_id,fingerprint,file_name,taken_at,date_source,thumbnail),meal_ingredients(meal_id,user_id,value),meal_cooking_methods(meal_id,user_id,value),meal_tags(meal_id,user_id,value),meal_analysis(image_id,meal_id,user_id,result)';
 
+// Shared "row -> snapshot" normalization for one saved meal, used by
+// savedMealRecord (REST read-back) and savedMealSnapshot (single-
+// statement snapshot RPC) so both paths judge exactly the same shape.
+// Required keys are validated on the raw row before anything is
+// derived from it: a missing key must stay missing, never be filled
+// in. Any inconsistency throws, and the callers keep the journal.
+function savedMealSnapshotFromRow(row,id,owner){
+ const REQUIRED=['id','user_id','eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence','navi_metadata','meal_details','meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'];
+ const hasKey=(o,k)=>!!o&&Object.prototype.hasOwnProperty.call(o,k);
+ if(REQUIRED.some(k=>!hasKey(row,k)))throw Error('保存結果を確認できません。');
+ if(row.user_id!==owner)throw Error('保存結果を確認できません。');
+ const d=Array.isArray(row.meal_details)?(row.meal_details.length===1?row.meal_details[0]:undefined):row.meal_details;
+ if(!d||typeof d!=='object'||d.meal_id!==id||d.user_id!==owner)throw Error('保存結果を確認できません。');
+ for(const embed of ['meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'])if(!Array.isArray(row[embed]))throw Error('保存結果を確認できません。');
+ for(const img of row.meal_images)if(!img||typeof img!=='object'||img.meal_id!==id||img.user_id!==owner)throw Error('保存結果を確認できません。');
+ for(const embed of ['meal_ingredients','meal_cooking_methods','meal_tags'])for(const r of row[embed])if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'value'))throw Error('保存結果を確認できません。');
+ for(const r of row.meal_analysis)if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'image_id')||!hasKey(r,'result'))throw Error('保存結果を確認できません。');
+ const mealFields={};for(const k of ['eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence'])mealFields[k]=row[k];
+ return {userId:row.user_id,mealFields,metadata:row.navi_metadata,details:d,images:row.meal_images,ingredients:row.meal_ingredients.map(r=>r.value),cookingMethods:row.meal_cooking_methods.map(r=>r.value),tags:row.meal_tags.map(r=>r.value),analysis:row.meal_analysis.map(r=>({image_id:r.image_id,result:r.result}))};
+}
+
 export class MealClient extends ReadOnlyClient{
  async mealDeleteRequest(action,row){
   const s=await this.fresh();
@@ -77,21 +98,64 @@ export class MealClient extends ReadOnlyClient{
   const rows=await this.send('/rest/v1/meals?select='+select+'&id=eq.'+encodeURIComponent(id)+'&user_id=eq.'+encodeURIComponent(owner),undefined,s.access_token,'GET');
   if(this.session()?.user?.id!==owner||!Array.isArray(rows)||rows.length>1||rows.some(r=>r.id!==id))throw Error('保存結果を確認できません。');
   if(!rows.length)return null;
-  const row=rows[0];
-  // Required keys are validated on the raw response before anything is
-  // derived from it: a missing key must stay missing, never be filled in.
-  const REQUIRED=['id','user_id','eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence','navi_metadata','meal_details','meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'];
-  const hasKey=(o,k)=>!!o&&Object.prototype.hasOwnProperty.call(o,k);
-  if(REQUIRED.some(k=>!hasKey(row,k)))throw Error('保存結果を確認できません。');
-  if(row.user_id!==owner)throw Error('保存結果を確認できません。');
-  const d=Array.isArray(row.meal_details)?(row.meal_details.length===1?row.meal_details[0]:undefined):row.meal_details;
-  if(!d||typeof d!=='object'||d.meal_id!==id||d.user_id!==owner)throw Error('保存結果を確認できません。');
-  for(const embed of ['meal_images','meal_ingredients','meal_cooking_methods','meal_tags','meal_analysis'])if(!Array.isArray(row[embed]))throw Error('保存結果を確認できません。');
-  for(const img of row.meal_images)if(!img||typeof img!=='object'||img.meal_id!==id||img.user_id!==owner)throw Error('保存結果を確認できません。');
-  for(const embed of ['meal_ingredients','meal_cooking_methods','meal_tags'])for(const r of row[embed])if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'value'))throw Error('保存結果を確認できません。');
-  for(const r of row.meal_analysis)if(!r||typeof r!=='object'||r.meal_id!==id||r.user_id!==owner||!hasKey(r,'image_id')||!hasKey(r,'result'))throw Error('保存結果を確認できません。');
-  const mealFields={};for(const k of ['eaten_at','meal_period','category','genre','staple_food','volume_visual','vegetable_level','drink_status','drink_type','review_status','ai_confidence'])mealFields[k]=row[k];
-  return {userId:row.user_id,mealFields,metadata:row.navi_metadata,details:d,images:row.meal_images,ingredients:row.meal_ingredients.map(r=>r.value),cookingMethods:row.meal_cooking_methods.map(r=>r.value),tags:row.meal_tags.map(r=>r.value),analysis:row.meal_analysis.map(r=>({image_id:r.image_id,result:r.result}))};
+  return savedMealSnapshotFromRow(rows[0],id,owner);
+ }
+ async savedMealAiBits(id,owner){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw Error('保存待ちIDが不正です。');
+  const s=await this.fresh();if(s.user?.id!==owner)throw Error('ログイン状態が変わりました。');
+  // Read-only RPC (get_navi_meal_ai_confidence_bits): returns the stored
+  // ai_confidence as exact float4 bits, a null_value marker, or SQL NULL
+  // (PostgREST: JSON null) when the record is not visible to the caller.
+  // HTTP errors — including 403/404 while the RPC is not applied — throw
+  // from send(), and the caller treats any throw as unverifiable.
+  const data=await this.send('/rest/v1/rpc/get_navi_meal_ai_confidence_bits',{p_meal_id:id},s.access_token);
+  if(this.session()?.user?.id!==owner)throw Error('保存結果を確認できません。');
+  if(data===null)return {status:'not_found',bits:null};
+  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('保存結果を確認できません。');
+  if(data.status==='null_value'){if(data.ai_bits!==null)throw Error('保存結果を確認できません。');return {status:'null_value',bits:null};}
+  if(data.status==='found'){if(typeof data.ai_bits!=='string'||!/^[0-9a-f]{8}$/.test(data.ai_bits))throw Error('保存結果を確認できません。');return {status:'found',bits:data.ai_bits};}
+  throw Error('保存結果を確認できません。');
+ }
+ async savedMealSnapshot(id,owner){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw Error('保存待ちIDが不正です。');
+  const s=await this.fresh();if(s.user?.id!==owner)throw Error('ログイン状態が変わりました。');
+  // Read-only RPC (get_navi_meal_verification_snapshot): returns the
+  // whole stored record in the SAVED_MEAL_SELECT shape plus ai_bits,
+  // all read by a single statement, so the record and the bits always
+  // describe one database snapshot — no cross-instant composition.
+  // SQL NULL (PostgREST: JSON null) means the record is not visible
+  // to the caller; the reason (deleted, another owner's, never
+  // existed) is not distinguished. HTTP errors — including 403/404
+  // while the RPC is not applied — throw from send(), and the caller
+  // keeps the journal on any throw (v04: no fallback to method A).
+  const data=await this.send('/rest/v1/rpc/get_navi_meal_verification_snapshot',{p_meal_id:id},s.access_token);
+  if(this.session()?.user?.id!==owner)throw Error('保存結果を確認できません。');
+  if(data===null)return null;
+  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('保存結果を確認できません。');
+  if(data.id!==id||!Object.prototype.hasOwnProperty.call(data,'ai_bits'))throw Error('保存結果を確認できません。');
+  const record=savedMealSnapshotFromRow(data,id,owner);
+  // ai_bits must agree with ai_confidence: null exactly when the
+  // stored value is NULL, otherwise the exact float4 bits as 8
+  // lowercase hex digits. An inconsistent pair is malformed input,
+  // never a match: it throws, like any other malformed reply.
+  if(record.mealFields.ai_confidence===null){
+   if(data.ai_bits!==null)throw Error('保存結果を確認できません。');
+   return {record,aiBits:{status:'null_value',bits:null}};
+  }
+  // G-R05 (v05): a non-NULL stored ai_confidence must itself be a
+  // finite number inside the specified range [0, 1], and its own
+  // float32 bit pattern must agree with the ai_bits supplied in the
+  // same reply. Any disagreement is a malformed reply: it throws,
+  // the caller keeps the journal, and nothing is treated as saved.
+  // No other field's agreement can excuse an ai_confidence mismatch.
+  const storedAi=record.mealFields.ai_confidence;
+  if(typeof storedAi!=='number'||!Number.isFinite(storedAi)||storedAi<0||storedAi>1)throw Error('保存結果を確認できません。');
+  const aiView=new DataView(new ArrayBuffer(4));
+  aiView.setFloat32(0,storedAi===0?0:storedAi);
+  const storedBits=aiView.getUint32(0).toString(16).padStart(8,'0');
+  if(storedBits!==data.ai_bits)throw Error('保存結果を確認できません。');
+  if(typeof data.ai_bits!=='string'||!/^[0-9a-f]{8}$/.test(data.ai_bits))throw Error('保存結果を確認できません。');
+  return {record,aiBits:{status:'found',bits:data.ai_bits}};
  }
  async mealRows(offset=0){const s=await this.fresh();return this.send('/rest/v1/meals?select=id,navi_metadata&order=id&limit=100&offset='+offset,undefined,s.access_token,'GET');}
  async historyPage(offset=0){
