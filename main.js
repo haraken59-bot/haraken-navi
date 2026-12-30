@@ -3,10 +3,10 @@ import {renderCandidate} from './candidate-card.js';
 import {actionAlternatives} from './action-options.js';
 import {prepareNow,localAction,historyReusable} from './now-context.js';
 import {MealClient} from './meal-client.js?v=20261208-save-confidence-snapshot-v06';
-import {mountMealUI} from './meal-ui.js?v=20261208-save-confidence-snapshot-v06';
+import {mountMealUI} from './meal-ui.js?v=20261230-nv22-24-ui-v01';
 import {neutralContext,CHANGE_REASONS,selectStore,changeStore,completeMeal,excludeRecord} from './session.js';
-import {buildPool,guestPool,DiscoveryController,scopeKey,edgeDiscoveryTransport,guestDiscoveryTransport} from './discovery.js';
-import {DEFAULT_CONTEXT,normalizeConditions,toggleCondition,recommendSearch,provenance,trustedValue,japanDay} from './domain.js?v=20261027-budget-fix';
+import {buildPool,guestPool,DiscoveryController,scopeKey,edgeDiscoveryTransport,guestDiscoveryTransport} from './discovery.js?v=20261230-nv22-24-ui-v01';
+import {DEFAULT_CONTEXT,normalizeConditions,toggleCondition,recommendSearch,provenance,trustedValue,japanDay} from './domain.js?v=20261230-nv22-24-ui-v01';
 import {readState,writeState,validateRecord,isStorageQuotaError} from './storage.js';
 import {ReadOnlyClient,consumeAuthRedirect,SESSION_KEY,PROJECT,loadPublicConfig,OtpFlow,OtpAuthError} from './api.js';
 const $=id=>document.getElementById(id),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -24,7 +24,7 @@ function emptyState(){return {candidates:[],records:[],decisions:[],events:[]};}
 function load(){authDisplay();discovery=isMember()?memberDiscovery:guestDiscovery;discovery.reset();discoveryData=null;ctx=neutralContext(ctx,DEFAULT_CONTEXT);for(const id of ['desire','budget','minutes','occasion','weather','companions','returnBy','soloWish','socialWish','round','tomorrow'])if($(id))$(id).value=ctx[id]??'';try{state=isMember()?readState(localStorage,owner):emptyState();locked=false;}catch(e){locked=true;say(e.message);state={candidates:[],records:[],decisions:[],events:[]};}renderRecords();for(const x of ['eat','drink']){$('mode-'+x).classList.toggle('active',x===ctx.mode);$('mode-'+x).setAttribute('aria-pressed',x===ctx.mode);}$('drink-conditions').hidden=ctx.mode!=='drink';$('categories').hidden=ctx.mode==='drink';renderConditions();renderSelection();}
 function commit(next){if(!isMember()){state=emptyState();return;}if(locked)throw Error('保存データを保護するため、書き込みを停止しています。');const current=readState(localStorage,owner);if(JSON.stringify(current)!==JSON.stringify(state)){state=current;throw Error('別のタブで記録が更新されました。入力は残っています。もう一度操作してください。');}writeState(localStorage,owner,next);state=next;}
 function safe(fn){return async e=>{try{await fn(e);}catch(err){say(err.message||'処理できませんでした。');}};}
-function fields(){const num=['budget','minutes','companions','soloWish','socialWish','round'];for(const id of ['desire','area','region',...num,'transport','occasion','weather','returnBy','tomorrow'])ctx[id]=num.includes(id)?($ (id).value===''?null:Number($(id).value)):$(id).value;ctx.companions=Math.max(1,ctx.companions||1);return {...ctx};}
+function fields(){const num=['budget','minutes','companions','soloWish','socialWish','round'];for(const id of ['desire','area',...num,'transport','occasion','weather','returnBy','tomorrow'])ctx[id]=num.includes(id)?($ (id).value===''?null:Number($(id).value)):$(id).value;ctx.region='';ctx.companions=Math.max(1,ctx.companions||1);return {...ctx};}
 function candidates(){if(!isMember())return guestPool(discoveryData);return buildPool(discoveryData,cloud,state.records,state.candidates.filter(c=>c.is_test===testMode),ctx);}
 function events(){if(!isMember())return [];return state.events.filter(e=>e.is_test===testMode&&e.use_for_learning!==false);}
 function snapshot(c){if(!c)return null;const {score,weights,...view}=c;return view;}
@@ -33,10 +33,10 @@ async function calculate(reason='生成',additional=0){
  if(['条件変更','食事条件を変更'].includes(reason)&&decision?.initial_choice)beginDecision(false);
  fields();
  // A typed area is an explicit search center: never reuse a previous GPS fix.
- if(ctx.area?.trim()){ctx.location=null;ctx.placeIndex=undefined;}
+ if(ctx.area?.trim())ctx.location=null;
  if(!localAction(ctx)&&!ctx.area?.trim()&&!ctx.location&&!gpsAttempted){gpsAttempted=true;const generation=calculation;const prepared=await prepareNow({...ctx},{preferGps:true});if(generation!==calculation)return;ctx.location=prepared.context.location;$('locate').hidden=Boolean(ctx.location);if(!ctx.location)say('現在地を取得できませんでした。入力したエリアを使います。必要なら接続・設定から再取得できます。');}
  const previous=result?.top[0]?.id||decision?.revisions?.at(-1)?.candidates?.[0]?.id||decision?.first_recommendation?.id;const run=++calculation;fields();const key=scopeKey(ctx.location?{...ctx,area:''}:ctx),actionOnly=localAction(ctx);result=null;$('results').hidden=true;$('place-choice').hidden=true;
- if(!key&&!actionOnly){$('search-details').open=true;$('discovery-status').textContent='現在地エリアを入力するか「現在地を使う」を押してください。';return;}
+ if(!key&&!actionOnly){$('search-details').open=true;$('discovery-status').textContent='検索エリアを入力するか「現在地を使う」を押してください。';return;}
  $('discovery-status').textContent='周辺のお店を探索しています…';
  try{
  const data=actionOnly?{candidates:[],center:null}:await discovery.search(ctx.location?{...ctx,area:''}:{...ctx});if(run!==calculation||!data)return;discoveryData=data;
@@ -89,10 +89,10 @@ $('mode-eat').onclick=safe(()=>mode('eat'));$('mode-drink').onclick=safe(()=>mod
 async function startNow(){if(!isMember()&&!guestActive){$('entry-choice').hidden=false;$('entry-choice').scrollIntoView({block:'start'});return;}
  const buttons=[$('now')];buttons.forEach(b=>b.disabled=true);
  try{
-  fields();const desire=ctx.desire,desireInput=$('desire').value;beginDecision(true);ctx.desire=desire;$('desire').value=desireInput;
+  fields();beginDecision(false);ctx.direction='';
   const run=++calculation,who=owner,input=fields(),signature=JSON.stringify(input);
   $('now-status').textContent='今の希望と、利用できる情報を確認しています…';
-  const prepared=await prepareNow(input,{preferGps:true});
+  const prepared=await prepareNow(input);
   if(run!==calculation||owner!==who||JSON.stringify(fields())!==signature){$('now-status').textContent='条件が変わりました。もう一度「今どうする？」を押してください。';return;}
   let warning='';
   if(client?.session()?.user?.id===who&&!historyReusable(cloudOwner,who,cloudAt)){
@@ -101,7 +101,7 @@ async function startNow(){if(!isMember()&&!guestActive){$('entry-choice').hidden
   }
   if(run!==calculation||owner!==who||JSON.stringify(fields())!==signature)return;
   ctx=prepared.context;gpsAttempted=true;
-  if(prepared.needsLocation){$('now-status').textContent='現在地を取得できませんでした。下の現在地エリアを入力してください。家で食べたい場合は、具体的な気分の欄に入力できます。';$('area').focus();return;}
+  if(prepared.needsLocation){$('now-status').textContent='現在地を取得できませんでした。下の検索エリアを入力してください。家で食べたい場合は、具体的な気分の欄に入力できます。';$('area').focus();return;}
   if(ctx.location)$('location-status').textContent='現在地 取得済み（距離の概算に使用）';
   if(!decision?.initial_choice)decision=null;
   $('now-status').textContent=(ctx.mode==='drink'?'飲み':'食事')+'の候補を、入力済みの希望を優先して考えます。'+warning+(owner==='guest'?' 未ログインのため、クラウドの本人履歴は使いません。':'');
@@ -111,8 +111,8 @@ async function startNow(){if(!isMember()&&!guestActive){$('entry-choice').hidden
 $('now').onclick=safe(()=>startNow());
 $('recommend').onclick=safe(()=>{fields();beginDecision(false);ctx.direction='';calculate();});
 $('desire').onkeydown=safe(e=>{if(e.key==='Enter'){$('recommend').click();}});
-for(const id of ['desire','area','region','budget','minutes','transport','occasion','weather','companions','returnBy','soloWish','socialWish','round','tomorrow'])$(id).onchange=safe(()=>{if(id==='area'||id==='region'){ctx.placeIndex=undefined;if(!decision?.initial_choice)decision=null;}fields();if(result||discovery.key)calculate('条件変更');});
-for(const id of ['area','region'])$(id).oninput=()=>{calculation++;ctx.placeIndex=undefined;if(!decision?.initial_choice)decision=null;result=null;discoveryData=null;$('results').hidden=true;$('place-choice').hidden=true;$('discovery-status').textContent='エリアを変更しました。「今のおすすめを見る」で周辺を探索します。';};
+for(const id of ['desire','area','budget','minutes','transport','occasion','weather','companions','returnBy','soloWish','socialWish','round','tomorrow'])$(id).onchange=safe(()=>{if(id==='area'){ctx.placeIndex=undefined;if(!decision?.initial_choice)decision=null;}fields();if(result||discovery.key)calculate('条件変更');});
+$('area').oninput=()=>{calculation++;ctx.location=null;gpsAttempted=false;ctx.placeIndex=undefined;if(!decision?.initial_choice)decision=null;result=null;discoveryData=null;$('results').hidden=true;$('place-choice').hidden=true;$('discovery-status').textContent='エリアを変更しました。「この条件でおすすめを見る」で周辺を探索します。';};
 $('auth-badge').onclick=()=>{if(isMember()||guestActive){$('settings').hidden=false;$('settings').scrollIntoView({block:'start'});}else{$('entry-choice').hidden=false;$('entry-choice').scrollIntoView({block:'start'});}};
 $('entry-login').onclick=()=>{$('settings').hidden=false;$('settings').scrollIntoView({block:'start'});};
 $('member-login').onclick=loginPrompt;
@@ -146,10 +146,10 @@ $('record-form').onsubmit=safe(e=>{e.preventDefault();fields();const created_at=
  commit(completeMeal(state,r,decision));mealDraft=false;renderRecords();e.target.reset();$('selection-status').textContent='推薦以外のお店・行動も記録できます。';decision=null;result=null;renderSelection();$('results').hidden=true;say('この端末に保存しました。'+(r.use_for_learning?'次の推薦に参考として使います。':'学習には使いません。'));});
 $('candidate-form').onsubmit=safe(e=>{e.preventDefault();const url=$('new-url').value.trim();if(url&&!/^https?:\/\//.test(url))throw Error('情報源はhttpまたはhttpsのURLを入力してください。');const c={id:uid(),name:$('new-name').value.trim(),dish:$('new-dish').value.trim(),mode:$('new-mode').value,tags:$('new-tags').value.split(/[\s、,]+/).filter(Boolean),price:$('new-price').value===''?null:Number($('new-price').value),travel_minutes:$('new-travel').value===''?null:Number($('new-travel').value),travel_mode:ctx.transport,area:$('new-area').value.trim(),source_url:url,source:url?'本人によるWeb確認':'本人入力',confidence:'本人入力・当日営業は別確認',observed_at:new Date().toISOString(),hours:$('new-hours').value,closed_weekdays:/^[0-6]$/.test($('new-closed').value)?[Number($('new-closed').value)]:[],kind:'store',is_test:testMode};const existing=state.candidates.find(x=>x.name===c.name&&x.dish===c.dish&&x.is_test===testMode);if(existing)c.id=existing.id;const check=$('new-status').value;const updatedEvents=check==='unknown'?state.events:[...state.events,{id:uid(),name:c.name,candidate_id:c.id,at:c.observed_at,status:check,entered:null,is_test:testMode}];commit({...state,candidates:[...state.candidates.filter(x=>x.id!==c.id),c],events:updatedEvents});e.target.reset();if(result)calculate('候補情報を更新');say('候補と情報の確認日時を保存しました。');});
 $('consult').onclick=()=>{fields();$('consultation').hidden=false;$('consult-text').value=`食事・飲みの相談です。\n気分：${ctx.desire||ctx.category}\n予算：${ctx.budget??'指定なし'}円 / 時間：${ctx.minutes??'指定なし'}分\n候補：${result.top.map(c=>c.name+'（'+c.dish+'）').join('、')}\n営業情報は未確認を含みます。欲求を優先し、まだ決めない選択も含めて相談したいです。`;};
-$('locate').onclick=safe(()=>{if(!navigator.geolocation)throw Error('このブラウザーでは現在地を取得できません。');navigator.geolocation.getCurrentPosition(p=>{ctx.location={latitude:p.coords.latitude,longitude:p.coords.longitude};$('area').value='';ctx.area='';ctx.placeIndex=undefined;$('location-status').textContent='現在地 取得済み（距離の概算に使用）';calculate('現在地を更新');},()=>say('現在地を取得できません。エリアと移動時間を手動で指定できます。'),{timeout:10000,maximumAge:300000});});
+$('locate').onclick=safe(()=>{if(!navigator.geolocation)throw Error('このブラウザーでは現在地を取得できません。');const run=++calculation,who=owner,area=$('area').value;navigator.geolocation.getCurrentPosition(p=>{if(run!==calculation||who!==owner||area!==$('area').value)return;ctx.location={latitude:p.coords.latitude,longitude:p.coords.longitude};$('area').value='';ctx.area='';ctx.placeIndex=undefined;$('location-status').textContent='現在地 取得済み（距離の概算に使用）';calculate('現在地を更新');},()=>{if(run===calculation&&who===owner&&area===$('area').value)say('現在地を取得できません。エリアと移動時間を手動で指定できます。');},{timeout:10000,maximumAge:300000});});
 $('export').onclick=()=>{if(!isMember()){loginPrompt();return;}const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='haraken-navi-'+japanDay()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 function clock(){$('clock').textContent=new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'long',day:'numeric',weekday:'long',hour:'2-digit',minute:'2-digit'}).format(new Date());}clock();setInterval(clock,60000);
-mealUI=mountMealUI({getClient:()=>isMember()?client:null,getOwner:()=>owner,getContext:()=>({...ctx}),getDecision:()=>decision,getTest:()=>testMode,onDeleted:()=>{cloud={};cloudOwner=null;cloudAt=0;result=null;decision=null;discovery.reset();discoveryData=null;$('results').hidden=true;renderSelection();renderContext();},onRefresh:async()=>{const who=owner;const fetched=await client.context();if(owner!==who||client.session()?.user?.id!==who)return;cloud=fetched;cloudOwner=who;cloudAt=Date.now();renderSelection();renderContext();},onSaved:async meal=>{mealDraft=false;const d=decision;if(d){commit({...state,decisions:state.decisions.map(x=>x.id===d.id?{...x,status:'completed',record_id:meal.id,actual_visit:meal.navi_metadata.actual_visit,change_reason:meal.navi_metadata.change_reason,completed_at:meal.created_at}:x)});}decision=null;result=null;renderSelection();$('results').hidden=true;}});
+mealUI=mountMealUI({getClient:()=>isMember()?client:null,getOwner:()=>owner,getContext:()=>({...ctx}),getDecision:()=>decision,getTest:()=>testMode,onReset:()=>{mealDraft=false;calculation++;decision=null;result=null;pendingQueue=null;for(const id of ['results','reconsider','queue-panel','consultation','place-choice'])$(id).hidden=true;$('selection-status').textContent='推薦以外のお店・行動も記録できます。';renderSelection();},onDeleted:()=>{cloud={};cloudOwner=null;cloudAt=0;result=null;decision=null;discovery.reset();discoveryData=null;$('results').hidden=true;renderSelection();renderContext();},onRefresh:async()=>{const who=owner;const fetched=await client.context();if(owner!==who||client.session()?.user?.id!==who)return;cloud=fetched;cloudOwner=who;cloudAt=Date.now();renderSelection();renderContext();},onSaved:async meal=>{mealDraft=false;const d=decision;if(d){commit({...state,decisions:state.decisions.map(x=>x.id===d.id?{...x,status:'completed',record_id:meal.id,actual_visit:meal.navi_metadata.actual_visit,change_reason:meal.navi_metadata.change_reason,completed_at:meal.created_at}:x)});}decision=null;result=null;renderSelection();$('results').hidden=true;}});
 for(const event of ['click','submit','change'])document.addEventListener(event,e=>{if(isMember())return;if(e.target.closest('#record-form,#candidate-form,#record-list,#meal-cloud-history,#meal-more,#history-context,#export,#refresh,#test-mode,#selected-panel')){e.preventDefault();e.stopImmediatePropagation();loginPrompt();}},true);
 let redirectTokens=null,redirectError=null;try{redirectTokens=consumeAuthRedirect(window.location,window.history);}catch(e){redirectError=e;}
 otpRender();$('auth-message').textContent='接続設定を確認しています…';

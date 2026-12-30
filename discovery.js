@@ -1,5 +1,5 @@
 import {samePlace,normalizeName,mergeExternal,validPoint,withinSearch} from './places.js';
-import {candidatesFromCloud} from './domain.js';
+import {candidatesFromCloud} from './domain.js?v=20261230-nv22-24-ui-v01';
 import {learningRecords} from './storage.js';
 import {requestedGenre} from './genre-fit.js';
 function mealPeriod(date){if(!date)return 'unknown';const h=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',hourCycle:'h23'}).format(new Date(date)));return h>=11&&h<15?'lunch':h>=17?'dinner':'unknown';}
