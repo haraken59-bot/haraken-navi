@@ -6,7 +6,7 @@ import {learningRecords} from './storage.js';
 import {aiAdjustment} from './ph04/meal-analysis-recommend.js';
 // Stage 1: recommendation reflection preserved but disabled.
 const PH04_RECOMMENDATION_ENABLED=false;
-export const DEFAULT_CONTEXT={mode:'eat',desire:'',category:'おまかせ',portion:'',budget:null,minutes:null,transport:'walk',weather:'unknown',occasion:'normal',companions:1,soloWish:3,socialWish:3,round:1,returnBy:'',tomorrow:'',direction:'',area:'',region:'福岡市'};
+export const DEFAULT_CONTEXT={mode:'eat',desire:'',category:'おまかせ',portion:'',budget:null,minutes:null,transport:'walk',weather:'unknown',occasion:'normal',companions:1,soloWish:3,socialWish:3,round:1,returnBy:'',tomorrow:'',direction:'',area:'',region:''};
 export function japanDay(now=new Date()){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(now);}
 export function weekday(now=new Date()){return new Date(now.toLocaleString('en-US',{timeZone:'Asia/Tokyo'})).getDay();}
 const norm=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/\s/g,'');
